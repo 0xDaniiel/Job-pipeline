@@ -53,6 +53,15 @@ function applyEmailOf(job) {
   return match ? match[0] : null;
 }
 
+// The status to show the moment a button is clicked, before the server
+// answers. null means "wait for the real answer": an email job may fail to
+// send, so it is not shown as sent until the server says so.
+function statusToShowAtOnce(job, requested) {
+  if (requested === "Approved")
+    return applyEmailOf(job) ? null : "Needs Manual Apply";
+  return requested;
+}
+
 function KitPanel({ job, kit, copied, onCopy }) {
   const cvKey = job["CV Version Used"] || "frontend_engineer";
   const summary = kit.summaries ? kit.summaries[cvKey] : null;
@@ -132,12 +141,12 @@ function KitPanel({ job, kit, copied, onCopy }) {
 export default function Dashboard() {
   const [jobs, setJobs] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [activeTab, setActiveTab] = useState("all");
-  const [busyRow, setBusyRow] = useState(null);
+  const [busy, setBusy] = useState({});
   const [kit, setKit] = useState(null);
   const [openKit, setOpenKit] = useState(null);
   const [copied, setCopied] = useState(null);
-  const [loadError, setLoadError] = useState("");
 
   async function loadJobs() {
     setLoading(true);
@@ -182,8 +191,23 @@ export default function Dashboard() {
     }
   }
 
+  function setRowStatus(row, status) {
+    setJobs((list) =>
+      list.map((j) => (j._row === row ? { ...j, Status: status } : j)),
+    );
+  }
+
+  // Changes one job's status WITHOUT reloading the list: the new status shows
+  // at once, the server is told in the background, and if the server says no
+  // the old status is put back.
   async function updateStatus(row, status) {
-    setBusyRow(row);
+    const job = jobs.find((j) => j._row === row);
+    const before = job ? job.Status : undefined;
+    const atOnce = job ? statusToShowAtOnce(job, status) : status;
+
+    if (atOnce) setRowStatus(row, atOnce);
+    setBusy((b) => ({ ...b, [row]: true }));
+
     let data = null;
     try {
       const res = await fetch("/api/approve", {
@@ -192,12 +216,24 @@ export default function Dashboard() {
         body: JSON.stringify({ row, status }),
       });
       data = await res.json();
-      if (!res.ok) window.alert(data.error || "Could not update the job.");
-      await loadJobs();
+      if (!res.ok || !data.success) {
+        if (before !== undefined) setRowStatus(row, before);
+        window.alert(
+          data.error || "Could not update the job. Nothing was changed.",
+        );
+      } else if (data.status) {
+        setRowStatus(row, data.status); // the server's final answer
+      }
     } catch (err) {
-      console.error("Failed to update status", err);
+      if (before !== undefined) setRowStatus(row, before);
+      window.alert("Could not reach the server. Nothing was changed.");
     }
-    setBusyRow(null);
+
+    setBusy((b) => {
+      const next = { ...b };
+      delete next[row];
+      return next;
+    });
     return data;
   }
 
@@ -213,9 +249,9 @@ export default function Dashboard() {
       return;
     }
     const data = await updateStatus(job._row, "Approved");
-    if (email && data && data.sent === false) {
+    if (email && data && data.success && data.sent === false) {
       window.alert(
-        "The email could not be sent. The job stays Approved and the next run will retry. Check the email settings in .env.local.",
+        "The email could not be sent. The job stays Approved and the next run will retry. Check the email settings.",
       );
     }
   }
@@ -319,6 +355,7 @@ export default function Dashboard() {
             const applyEmail = applyEmailOf(job);
             const links = linkedinLinks(job.Company);
             const kitOpen = openKit === job._row;
+            const working = Boolean(busy[job._row]);
             return (
               <div className="jobRow" key={job._row}>
                 <div className="jobMain">
@@ -408,14 +445,18 @@ export default function Dashboard() {
                     <>
                       <button
                         className="actionBtn primary"
-                        disabled={busyRow === job._row}
+                        disabled={working}
                         onClick={() => approve(job)}
                       >
-                        Approve
+                        {working
+                          ? applyEmail
+                            ? "Sending..."
+                            : "Working..."
+                          : "Approve"}
                       </button>
                       <button
                         className="actionBtn"
-                        disabled={busyRow === job._row}
+                        disabled={working}
                         onClick={() => updateStatus(job._row, "Rejected")}
                       >
                         Dismiss
@@ -425,7 +466,7 @@ export default function Dashboard() {
                   {job.Status === "Needs Manual Apply" && (
                     <button
                       className="actionBtn primary"
-                      disabled={busyRow === job._row}
+                      disabled={working}
                       onClick={() => updateStatus(job._row, "Applied")}
                     >
                       Mark Applied
@@ -435,7 +476,7 @@ export default function Dashboard() {
                     job.Status === "Applied (Auto)") && (
                     <button
                       className="actionBtn"
-                      disabled={busyRow === job._row}
+                      disabled={working}
                       onClick={() => updateStatus(job._row, "Interview")}
                     >
                       Got Interview

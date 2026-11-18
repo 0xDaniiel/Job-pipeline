@@ -18,6 +18,7 @@ export const metadata = {
   description: "Daniel's job application tracker",
 };
 
+
 export default function RootLayout({ children }) {
   return (
     <html lang="en">
